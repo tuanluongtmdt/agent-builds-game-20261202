@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Breakout — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b0713; overflow: hidden; }
+  #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: none; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 18px; text-align: center;
+    color: #8f86a3; font: 14px/1.4 "DejaVu Sans", system-ui, sans-serif;
+    pointer-events: none; letter-spacing: 1px;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint">MOUSE / ARROW KEYS TO MOVE &nbsp;·&nbsp; CLICK OR SPACE TO LAUNCH</div>
+<script>
+"use strict";
+/*
+ * NEON BREAKOUT — a tiny Breakout clone.
+ * Built from ONE prompt: "Build me a tiny game: a Breakout clone —
+ * paddle, bricks, bouncing ball, score. One prompt, no more."
+ */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";   // autoplay for the video shoot
+
+let W = 0, H = 0, SCALE = 1;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  SCALE = Math.min(W / 540, H / 960);
+  BALL_R = Math.max(8, Math.round(9 * SCALE));
+  layout();
+}
+window.addEventListener("resize", resize);
+
+// ---- tiny deterministic RNG so the demo run is reproducible ----
+let seed = 20261202;
+function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+
+// ---- game state ----
+const PADDLE_W = 120, PADDLE_H = 16;
+let BALL_R = 10;
+const ROWS = 6, COLS = 7;
+const COLORS = ["#ff2e88", "#ff7a1a", "#ffd60a", "#3ddc84", "#00c2ff", "#7b5cff"];
+let paddle, ball, bricks, score, lives, level, state; // state: ready|playing|over|win
+let keys = {};
+
+function layout() {
+  paddle = paddle || { x: 0, w: PADDLE_W };
+  paddle.y = H - 90;
+  paddle.w = Math.max(84, PADDLE_W * SCALE);
+  if (ball) { ball.x = clamp(ball.x, BALL_R, W - BALL_R); }
+  buildBricks();
+}
+
+function buildBricks() {
+  bricks = [];
+  const gap = 10 * SCALE, bw = (Math.min(W, 540 * SCALE) - gap * (COLS + 1)) / COLS;
+  const bh = 26 * SCALE, top = 150 * SCALE;
+  const totalW = bw * COLS + gap * (COLS - 1);
+  const x0 = (W - totalW) / 2;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      bricks.push({ x: x0 + c * (bw + gap), y: top + r * (bh + gap),
+                    w: bw, h: bh, color: COLORS[r], alive: true, pts: (ROWS - r) * 10 });
+    }
+  }
+}
+
+function resetBall() {
+  ball = { x: W / 2, y: paddle.y - BALL_R - 2, vx: 0, vy: 0, stuck: true };
+}
+function launch() {
+  if (!ball.stuck) return;
+  const a = -Math.PI / 2 + (rnd() - 0.5) * 0.9;
+  const sp = 420 * SCALE + level * 30;
+  ball.vx = Math.cos(a) * sp; ball.vy = Math.sin(a) * sp;
+  ball.stuck = false;
+}
+function newGame() {
+  score = 0; lives = 3; level = 1;
+  buildBricks(); resetBall(); state = "ready";
+}
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ---- input: mouse + touch + arrow keys ----
+function movePaddleTo(x) {
+  paddle.x = clamp(x - paddle.w / 2, 8, W - paddle.w - 8);
+  if (ball && ball.stuck) ball.x = clamp(paddle.x + paddle.w / 2, BALL_R, W - BALL_R);
+}
+canvas.addEventListener("mousemove", e => movePaddleTo(e.clientX));
+canvas.addEventListener("touchmove", e => { e.preventDefault(); movePaddleTo(e.touches[0].clientX); }, { passive: false });
+canvas.addEventListener("mousedown", () => { if (state === "ready") { launch(); state = "playing"; } else if (state === "over" || state === "win") newGame(); });
+window.addEventListener("keydown", e => {
+  keys[e.key] = true;
+  if (e.key === " " || e.key === "ArrowLeft" || e.key === "ArrowRight") e.preventDefault();
+  if (e.key === " ") { if (state === "ready") { launch(); state = "playing"; } else if (state === "over" || state === "win") newGame(); }
+});
+window.addEventListener("keyup", e => { keys[e.key] = false; });
+
+// ---- update ----
+function update(dt) {
+  if (state !== "playing") return;
+  const speed = 520 * SCALE;
+  if (keys["ArrowLeft"])  movePaddleTo(paddle.x + paddle.w / 2 - speed * dt);
+  if (keys["ArrowRight"]) movePaddleTo(paddle.x + paddle.w / 2 + speed * dt);
+
+  if (DEMO) { // autoplay: paddle chases the ball with a little lag
+    const target = ball.x + ball.vx * 0.12;
+    const cx = paddle.x + paddle.w / 2;
+    movePaddleTo(cx + clamp(target - cx, -speed * dt, speed * dt));
+    if (ball.stuck) { launch(); }
+  }
+  if (ball.stuck) { ball.x = paddle.x + paddle.w / 2; ball.y = paddle.y - BALL_R - 2; return; }
+
+  ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); }
+  if (ball.x > W - BALL_R) { ball.x = W - BALL_R; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y < BALL_R + 128) { ball.y = BALL_R + 128; ball.vy = Math.abs(ball.vy); }
+
+  // paddle bounce
+  if (ball.vy > 0 && ball.y + BALL_R >= paddle.y && ball.y + BALL_R <= paddle.y + PADDLE_H + 14 &&
+      ball.x >= paddle.x - BALL_R && ball.x <= paddle.x + paddle.w + BALL_R) {
+    const rel = clamp((ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2), -1, 1);
+    const sp = Math.hypot(ball.vx, ball.vy) * 1.01;
+    const ang = -Math.PI / 2 + rel * 1.1;
+    ball.vx = Math.cos(ang) * sp; ball.vy = Math.sin(ang) * sp;
+    ball.y = paddle.y - BALL_R - 1;
+  }
+  // bricks
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    if (ball.x + BALL_R > b.x && ball.x - BALL_R < b.x + b.w &&
+        ball.y + BALL_R > b.y && ball.y - BALL_R < b.y + b.h) {
+      b.alive = false; score += b.pts;
+      const overlapL = ball.x + BALL_R - b.x, overlapR = b.x + b.w - (ball.x - BALL_R);
+      const overlapT = ball.y + BALL_R - b.y, overlapB = b.y + b.h - (ball.y - BALL_R);
+      const m = Math.min(overlapL, overlapR, overlapT, overlapB);
+      if (m === overlapT) ball.vy = -Math.abs(ball.vy);
+      else if (m === overlapB) ball.vy = Math.abs(ball.vy);
+      else if (m === overlapL) ball.vx = -Math.abs(ball.vx);
+      else ball.vx = Math.abs(ball.vx);
+      break;
+    }
+  }
+  if (bricks.every(b => !b.alive)) { level++; buildBricks(); resetBall(); state = "ready"; if (state === "ready" && DEMO) { state = "playing"; launch(); } return; }
+  if (ball.y - BALL_R > H) {
+    lives--;
+    if (lives <= 0) { state = "over"; }
+    else { resetBall(); state = "ready"; if (DEMO) { state = "playing"; launch(); } }
+  }
+}
+
+// ---- draw ----
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function draw() {
+  ctx.fillStyle = "#0b0713"; ctx.fillRect(0, 0, W, H);
+  // starfield dots
+  ctx.fillStyle = "rgba(255,255,255,0.16)";
+  for (let i = 0; i < 40; i++) {
+    const sx = (i * 137.5) % W, sy = (i * 89.3) % (H * 0.7);
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+  // HUD: score left, lives right on row 1; title centred on row 2
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#ffffff"; ctx.font = "700 40px 'DejaVu Sans', system-ui, sans-serif";
+  ctx.fillText("SCORE  " + score, 24, 56);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ff2e88";
+  ctx.fillText("♥".repeat(Math.max(lives, 0)) || "—", W - 24, 56);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#8f86a3"; ctx.font = "600 24px 'DejaVu Sans', system-ui, sans-serif";
+  ctx.fillText("NEON BREAKOUT  ·  LEVEL " + level, W / 2, 104);
+  // bricks
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    ctx.fillStyle = b.color;
+    roundRect(b.x, b.y, b.w, b.h, 6 * SCALE); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.25)";
+    ctx.fillRect(b.x + 4, b.y + 3, b.w - 8, 3);
+  }
+  // paddle
+  const grad = ctx.createLinearGradient(paddle.x, 0, paddle.x + paddle.w, 0);
+  grad.addColorStop(0, "#ff2e88"); grad.addColorStop(1, "#7b5cff");
+  ctx.fillStyle = grad;
+  roundRect(paddle.x, paddle.y, paddle.w, PADDLE_H, 8); ctx.fill();
+  // ball
+  ctx.fillStyle = "#ffffff";
+  ctx.shadowColor = "#00c2ff"; ctx.shadowBlur = 18;
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  if (state === "ready") {
+    ctx.fillStyle = "rgba(11,7,19,0.55)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center";
+    ctx.font = "800 " + Math.round(44 * SCALE + 12) + "px 'DejaVu Sans', system-ui, sans-serif";
+    ctx.fillText(DEMO ? "NEON BREAKOUT" : "NEON BREAKOUT", W / 2, H / 2 - 30);
+    ctx.fillStyle = "#00c2ff"; ctx.font = "600 " + Math.round(22 * SCALE + 8) + "px 'DejaVu Sans', system-ui, sans-serif";
+    ctx.fillText(DEMO ? "one prompt. one game. watch it play." : "CLICK OR PRESS SPACE TO LAUNCH", W / 2, H / 2 + 24);
+  } else if (state === "over") {
+    ctx.fillStyle = "rgba(11,7,19,0.7)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ff2e88"; ctx.textAlign = "center";
+    ctx.font = "800 " + Math.round(52 * SCALE + 12) + "px 'DejaVu Sans', system-ui, sans-serif";
+    ctx.fillText("GAME OVER", W / 2, H / 2 - 10);
+    ctx.fillStyle = "#ffffff"; ctx.font = "600 " + Math.round(24 * SCALE + 8) + "px 'DejaVu Sans', system-ui, sans-serif";
+    ctx.fillText("FINAL SCORE  " + score, W / 2, H / 2 + 44);
+  } else if (state === "win") {
+    ctx.fillStyle = "#ffd60a"; ctx.textAlign = "center";
+    ctx.font = "800 " + Math.round(44 * SCALE + 12) + "px 'DejaVu Sans', system-ui, sans-serif";
+    ctx.fillText("YOU WIN!", W / 2, H / 2);
+  }
+}
+
+// ---- main loop: fixed timestep so demo frames are reproducible ----
+let last = performance.now(), acc = 0;
+const STEP = 1000 / 120;
+function frame(now) {
+  let dt = now - last; last = now;
+  if (dt > 250) dt = 250;
+  acc += dt;
+  while (acc >= STEP) { update(STEP / 1000); acc -= STEP; }
+  draw();
+  requestAnimationFrame(frame);
+}
+resize();
+newGame();
+if (DEMO) { state = "playing"; launch(); }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
